@@ -43,6 +43,7 @@ mod playback;
 mod quick_connect;
 mod sessions;
 mod store;
+mod tls;
 
 pub use client::JellyfinClient;
 pub use device_profile::{
