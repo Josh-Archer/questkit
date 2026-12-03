@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/Josh-Archer/questkit/compare/jellyfin-client-v0.1.2...jellyfin-client-v0.2.0) - 2026-12-03
+
+### Added
+
+- *(jellyfin-client)* [**breaking**] use aws-lc-rs with post-quantum key exchange for TLS
+
+### Other
+
+- Use aws-lc-rs for post-quantum TLS in jellyfin-client
+
 ## [0.1.2](https://github.com/Josh-Archer/questkit/compare/jellyfin-client-v0.1.1...jellyfin-client-v0.1.2) - 2026-11-04
 
 ### Added
