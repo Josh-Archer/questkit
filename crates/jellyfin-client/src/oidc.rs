@@ -105,7 +105,7 @@ impl KeycloakOidcClient {
     pub fn new(config: OidcConfig) -> Self {
         Self {
             config,
-            http: reqwest::Client::new(),
+            http: crate::tls::http_client(),
         }
     }
 

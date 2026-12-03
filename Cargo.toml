@@ -19,7 +19,9 @@ homepage = "https://github.com/Josh-Archer/questkit"
 [workspace.dependencies]
 bytes = "1.9"
 parking_lot = "0.13"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider"] }
+# aws-lc-rs: X25519MLKEM768 post-quantum hybrid key exchange first, X25519 fallback.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

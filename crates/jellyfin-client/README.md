@@ -5,7 +5,7 @@ decoder or DeskQuest dependencies.
 
 ```toml
 [dependencies]
-jellyfin-client = "0.1"
+jellyfin-client = "0.2"
 ```
 
 Pairing, against Jellyfin 10.8 and later (the homelab server is 10.11):
@@ -23,3 +23,12 @@ The token is omitted until pairing succeeds. Header values are percent-encoded.
 `JellyfinClient::new` loads a saved session. `clear_session` drops it. Tests use
 `MemoryTokenStore` and a mocked HTTP server. No live server and no real token
 are required.
+
+## TLS
+
+HTTPS goes through rustls with the aws-lc-rs provider and post-quantum key exchange preferred
+(X25519MLKEM768 first, X25519 as fallback). The client installs aws-lc-rs as the process default
+provider the first time it builds an HTTP client, unless the application already installed one.
+This crate no longer enables reqwest's bundled ring provider, so an application that builds its
+own reqwest client (with reqwest's `*-no-provider` features) before any `JellyfinClient` must
+install a rustls `CryptoProvider` itself first. Building needs a C compiler for aws-lc-sys.
