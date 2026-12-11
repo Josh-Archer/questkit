@@ -18,7 +18,7 @@ Reusable Rust crates for building Meta Quest apps. They are extracted from
 [dependencies]
 xr-core = "0.1"
 xr-video = "0.1"
-jellyfin-client = "0.1"
+jellyfin-client = "0.2"
 questkit-fec = "0.1"
 ```
 
