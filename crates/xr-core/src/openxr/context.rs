@@ -20,6 +20,7 @@ use crate::openxr::hand_tracking::{
 use crate::openxr::interaction::{
     InteractionBackend, MockInteractionBackend, OpenXrInteractionBackend,
 };
+use crate::openxr::overlay::OverlayImage;
 use crate::openxr::passthrough::{
     MockPassthroughBackend, OpenXrPassthroughBackend, PassthroughBackend,
 };
@@ -33,10 +34,6 @@ struct OverlaySwapchain {
     swapchain: Swapchain<Vulkan>,
     images: Vec<vk::Image>,
     size: (u32, u32),
-    /// An image has been released with the current content. The compositor keeps showing the
-    /// last released image, so a texture is only uploaded again when it changes (each upload
-    /// waits on the GPU; doing it every frame stalled the app).
-    ready: bool,
 }
 
 impl OverlaySwapchain {
@@ -69,7 +66,6 @@ impl OverlaySwapchain {
             swapchain,
             images,
             size,
-            ready: false,
         })
     }
 
@@ -89,38 +85,43 @@ impl OverlaySwapchain {
                     .is_ok()
             });
         let released = self.swapchain.release_image().is_ok();
-        self.ready = uploaded && released;
-        self.ready
-    }
-
-    /// Uploads only if no current content has been released yet.
-    fn ensure(&mut self, vulkan: &VulkanContext, rgba: &[u8]) -> bool {
-        self.ready || self.upload(vulkan, rgba)
+        uploaded && released
     }
 }
 
-/// An overlay swapchain and the image it shows.
+/// The compositor retains the last released image. Drop CPU pixels only once both
+/// upload and release succeeded. A failed attempt must keep the bytes for retry.
+struct PendingOverlay(Option<Arc<OverlayImage>>);
+
+impl PendingOverlay {
+    fn ensure(&mut self, upload: impl FnOnce(&[u8]) -> bool) -> bool {
+        let Some(image) = &self.0 else {
+            return true;
+        };
+        if !upload(&image.rgba) {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
+}
+
+/// An overlay swapchain and its pending first upload.
 struct OverlayTexture {
     chain: OverlaySwapchain,
-    rgba: Vec<u8>,
+    pending: PendingOverlay,
 }
 
 impl OverlayTexture {
-    fn create(
-        session: &Session<Vulkan>,
-        format: u32,
-        size: (u32, u32),
-        rgba: Vec<u8>,
-    ) -> XrResult<Self> {
+    fn create(session: &Session<Vulkan>, format: u32, image: Arc<OverlayImage>) -> XrResult<Self> {
         Ok(Self {
-            chain: OverlaySwapchain::create(session, format, size)?,
-            rgba,
+            chain: OverlaySwapchain::create(session, format, image.size)?,
+            pending: PendingOverlay(Some(image)),
         })
     }
 
-    /// Uploads the image unless it already shows; false if it is not ready this frame.
     fn ensure(&mut self, vulkan: &VulkanContext) -> bool {
-        self.chain.ensure(vulkan, &self.rgba)
+        self.pending.ensure(|rgba| self.chain.upload(vulkan, rgba))
     }
 
     fn swapchain(&self) -> &Swapchain<Vulkan> {
@@ -242,14 +243,15 @@ pub struct OpenXrContext {
     screen_transform: Option<ScreenTransform>,
     /// Screens for the video streams other than the primary one, by stream id.
     extra_screens: std::collections::BTreeMap<u16, ExtraScreen>,
-    billboard_images: Vec<super::overlay::OverlayImage>,
+    billboard_images: Vec<Arc<OverlayImage>>,
     is_simulated: bool,
 }
 
 impl OpenXrContext {
     /// Sets application billboard textures before creating live swapchains.
-    pub fn set_billboard_images(&mut self, images: Vec<super::overlay::OverlayImage>) {
-        self.billboard_images = images;
+    pub fn set_billboard_images(&mut self, images: Vec<OverlayImage>) {
+        // Keep one copy for future swapchain recreation, shared with pending uploads.
+        self.billboard_images = images.into_iter().map(Arc::new).collect();
     }
 
     /// Creates a simulated OpenXR context for testing and headless CI.
@@ -938,12 +940,20 @@ impl OpenXrContext {
         // Pointers and border are optional: without them the desktop still works.
         let overlay = (|| -> XrResult<OverlaySwapchains> {
             use crate::openxr::overlay::*;
-            let tex = |size, rgba| OverlayTexture::create(&session, swapchain_format, size, rgba);
+            let tex = |size, rgba| {
+                OverlayTexture::create(
+                    &session,
+                    swapchain_format,
+                    Arc::new(OverlayImage { size, rgba }),
+                )
+            };
             Ok(OverlaySwapchains {
                 billboards: self
                     .billboard_images
                     .iter()
-                    .map(|image| tex(image.size, image.rgba.clone()))
+                    .map(|image| {
+                        OverlayTexture::create(&session, swapchain_format, Arc::clone(image))
+                    })
                     .collect::<XrResult<Vec<_>>>()?,
                 ray: tex(RAY_TEXTURE, ray_rgba())?,
                 cursor: tex(CURSOR_TEXTURE, cursor_rgba())?,
@@ -1963,6 +1973,34 @@ impl OpenXrContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_retains_pixels_on_failure_and_releases_them_after_success() {
+        let image = Arc::new(OverlayImage {
+            size: (1, 1),
+            rgba: vec![7, 8, 9, 255],
+        });
+        let weak = Arc::downgrade(&image);
+        let mut pending = PendingOverlay(Some(image));
+        assert!(!pending.ensure(|_| false));
+        assert!(weak.upgrade().is_some());
+        assert!(pending.ensure(|bytes| bytes == [7, 8, 9, 255]));
+        assert!(weak.upgrade().is_none());
+        assert!(pending.ensure(|_| panic!("duplicate upload")));
+    }
+
+    #[test]
+    fn billboard_recreation_reuses_the_application_pixels() {
+        let mut ctx = OpenXrContext::new_simulated(&XrConfig::default());
+        let rgba = vec![20, 30, 40, 255];
+        let original = rgba.as_ptr();
+        ctx.set_billboard_images(vec![OverlayImage { size: (1, 1), rgba }]);
+        for _ in 0..2 {
+            let mut pending = PendingOverlay(Some(Arc::clone(&ctx.billboard_images[0])));
+            assert!(pending.ensure(|pixels| pixels.as_ptr() == original));
+            assert_eq!(Arc::strong_count(&ctx.billboard_images[0]), 1);
+        }
+    }
 
     #[test]
     fn test_simulated_openxr_context_lifecycle() {
