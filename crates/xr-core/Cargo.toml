@@ -24,7 +24,7 @@ tracing = "0.1"
 parking_lot = "0.13"
 libc = "0.2"
 [target.'cfg(not(target_os = "android"))'.dependencies]
-openxr = { version = "0.22", default-features = true }
+openxr = { version = "0.23", default-features = true }
 [target.'cfg(target_os = "android")'.dependencies]
 # The reusable crate owns the static loader; consumers need no separately packaged .so.
 openxr = { version = "0.22", default-features = false, features = ["static"] }
