@@ -80,8 +80,13 @@ pub fn jellyfin_stereo(value: &str) -> Option<StereoFormat> {
 /// occupy complete alphanumeric tokens, so `1080p`, `x360`, and `SBSpecial` do not
 /// match. `_LR` and `_TB` require the leading underscore specifically.
 ///
-/// Explicit packing tags win over generic tags regardless of position. Bare
-/// SBS/LR and OU/TAB/TB default to half packing; `3D` alone is unspecified stereo.
+/// Explicit packing tags win over generic tags regardless of position. Explicit
+/// tags include the compact `HSBS`/`FSBS`/`HOU`/`FOU`/`HTAB`/`FTAB` forms, the
+/// joined `FullSBS`/`HalfOU`/`FullTAB`-style words, and a `Full`/`Half` (or `F`/`H`)
+/// token directly followed by a packing token, as in `Full-SBS`, `Full.OU`,
+/// `Half TAB`, `H-SBS`, or `Full_LR`. `Full` only counts when it directly precedes
+/// the packing token, so `Full.HD.SBS` stays half packing. Bare SBS/LR and
+/// OU/TAB/TB default to half packing; `3D` alone is unspecified stereo.
 /// Conflicting tags at the same specificity use the first in filename order.
 /// A `fisheye` tag wins over angular tags, since its mapping is not equirectangular.
 /// These are naming heuristics, not evidence of decoder support.
@@ -132,26 +137,27 @@ fn filename_hints(filename: &str) -> (Option<StereoFormat>, Option<Projection>) 
     let mut fisheye = false;
     // Keep offsets to distinguish the suffix conventions `_LR`/`_TB` from words.
     let mut offset = 0;
+    // A `full`/`half` resolution qualifier from the directly preceding token, so
+    // split spellings such as `Full-SBS` or `Half.OU` resolve to explicit packing.
+    let mut qualifier = None;
     for token in lower.split(|c: char| !c.is_alphanumeric()) {
         let underscore = offset > 0 && lower.as_bytes().get(offset - 1) == Some(&b'_');
+        let layout = generic_layout(token, underscore);
         let packing = match token {
-            "hsbs" => Some(StereoFormat::HalfSideBySide),
-            "fsbs" => Some(StereoFormat::FullSideBySide),
-            "hou" | "htab" => Some(StereoFormat::HalfOverUnder),
-            "fou" | "ftab" => Some(StereoFormat::FullOverUnder),
             "mvc" => Some(StereoFormat::Mvc),
             "mvhevc" => Some(StereoFormat::MvHevc),
-            _ => None,
+            _ => joined_packing(token).or_else(|| {
+                let full = qualifier?;
+                Some(packed(layout?, full))
+            }),
         };
         explicit = explicit.or(packing);
-        let packing = match token {
-            "sbs" => Some(StereoFormat::HalfSideBySide),
-            "ou" | "tab" => Some(StereoFormat::HalfOverUnder),
-            "lr" if underscore => Some(StereoFormat::HalfSideBySide),
-            "tb" if underscore => Some(StereoFormat::HalfOverUnder),
+        generic = generic.or(layout.map(|layout| packed(layout, false)));
+        qualifier = match token {
+            "full" | "f" => Some(true),
+            "half" | "h" => Some(false),
             _ => None,
         };
-        generic = generic.or(packing);
         is_3d |= token == "3d";
         fisheye |= token == "fisheye";
         projection = projection.or(match token {
@@ -175,6 +181,50 @@ fn filename_hints(filename: &str) -> (Option<StereoFormat>, Option<Projection>) 
             projection
         },
     )
+}
+
+/// Frame layout of a packing token, before its per-eye resolution is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    SideBySide,
+    OverUnder,
+}
+
+/// Bare layout tokens. `lr`/`tb` only count with a leading underscore, because
+/// they are otherwise too common as ordinary words or initials.
+fn generic_layout(token: &str, underscore: bool) -> Option<Layout> {
+    match token {
+        "sbs" => Some(Layout::SideBySide),
+        "ou" | "tab" => Some(Layout::OverUnder),
+        "lr" if underscore => Some(Layout::SideBySide),
+        "tb" if underscore => Some(Layout::OverUnder),
+        _ => None,
+    }
+}
+
+/// Single tokens that carry both layout and resolution, such as `FSBS`,
+/// `FullSBS`, `HalfOU`, or `FullTAB`.
+fn joined_packing(token: &str) -> Option<StereoFormat> {
+    // Longer prefixes first, so `fullsbs` is not read as `f` + `ullsbs`.
+    const PREFIXES: [(&str, bool); 4] =
+        [("full", true), ("half", false), ("f", true), ("h", false)];
+    PREFIXES.iter().find_map(|&(prefix, full)| {
+        let layout = match token.strip_prefix(prefix)? {
+            "sbs" => Layout::SideBySide,
+            "ou" | "tab" => Layout::OverUnder,
+            _ => return None,
+        };
+        Some(packed(layout, full))
+    })
+}
+
+fn packed(layout: Layout, full: bool) -> StereoFormat {
+    match (layout, full) {
+        (Layout::SideBySide, false) => StereoFormat::HalfSideBySide,
+        (Layout::SideBySide, true) => StereoFormat::FullSideBySide,
+        (Layout::OverUnder, false) => StereoFormat::HalfOverUnder,
+        (Layout::OverUnder, true) => StereoFormat::FullOverUnder,
+    }
 }
 
 #[cfg(test)]
@@ -324,5 +374,94 @@ mod tests {
                 Fisheye
             );
         }
+    }
+
+    #[test]
+    fn split_and_joined_full_packing_tags() {
+        for (name, stereo) in [
+            ("Avatar.2009.3D.Full-SBS.1080p.BluRay.mkv", FullSideBySide),
+            ("Avatar.2009.3D.Full.SBS.mkv", FullSideBySide),
+            ("Avatar 2009 3D Full SBS.mkv", FullSideBySide),
+            ("Avatar_3D_Full_SBS.mkv", FullSideBySide),
+            ("Avatar (2009) [3D Full-SBS].mkv", FullSideBySide),
+            ("Avatar.3D.FullSBS.mkv", FullSideBySide),
+            ("Avatar.3D.FULLSBS.mkv", FullSideBySide),
+            ("Avatar.3D.F-SBS.mkv", FullSideBySide),
+            ("Vacation_180_Full_LR.mp4", FullSideBySide),
+            ("Hugo.2011.3D.Full.OU.mkv", FullOverUnder),
+            ("Hugo.2011.3D.Full-OU.mkv", FullOverUnder),
+            ("Hugo.2011.3D.Full.TAB.mkv", FullOverUnder),
+            ("Hugo 2011 3D Full TAB.mkv", FullOverUnder),
+            ("Hugo.3D.FullOU.mkv", FullOverUnder),
+            ("Hugo.3D.FullTAB.mkv", FullOverUnder),
+            ("Hugo.3D.F.TAB.mkv", FullOverUnder),
+            ("Space_360_Full_TB.mp4", FullOverUnder),
+            ("Avatar.3D.Half-SBS.mkv", HalfSideBySide),
+            ("Avatar.3D.HalfSBS.mkv", HalfSideBySide),
+            ("Avatar.3D.H-SBS.mkv", HalfSideBySide),
+            ("Avatar 3D Half-OU.mkv", HalfOverUnder),
+            ("Hugo.3D.Half.TAB.mkv", HalfOverUnder),
+            ("Hugo.3D.HalfOU.mkv", HalfOverUnder),
+            ("Hugo.3D.HalfTAB.mkv", HalfOverUnder),
+        ] {
+            let result = detect_format(None, Some(name), ContainerHints::default());
+            assert_eq!(result.stereo, stereo, "{name}");
+            assert_eq!(result.stereo_source, DetectionSource::Filename, "{name}");
+        }
+    }
+
+    #[test]
+    fn full_or_half_must_directly_precede_the_packing_tag() {
+        for (name, stereo) in [
+            // `Full` belongs to `Full HD`, not to the packing tag.
+            ("Movie.Full.HD.SBS.mkv", HalfSideBySide),
+            ("Movie.SBS.Full.mkv", HalfSideBySide),
+            ("Movie.OU.Full.mkv", HalfOverUnder),
+            ("Movie.Full.3D.TAB.mkv", HalfOverUnder),
+            // Words that merely start with `full`/`half` are not qualifiers.
+            ("Fullmetal.3D.mkv", Unspecified3d),
+            ("Halfway.SBS.mkv", HalfSideBySide),
+            ("Fullsbsx.mkv", Mono),
+            ("Movie.Full.mkv", Mono),
+            // `LR`/`TB` still need their leading underscore after `Full`.
+            ("Movie.Full.LR.mkv", Mono),
+            ("Movie.Full-TB.mkv", Mono),
+        ] {
+            let result = detect_format(None, Some(name), ContainerHints::default());
+            assert_eq!(result.stereo, stereo, "{name}");
+        }
+    }
+
+    #[test]
+    fn split_full_tags_keep_precedence_and_first_explicit_wins() {
+        let result = detect_format(
+            Some("HalfSideBySide"),
+            Some("/m/Movie.Full-SBS.mkv"),
+            ContainerHints::default(),
+        );
+        assert_eq!(result.stereo, HalfSideBySide);
+        assert_eq!(result.stereo_source, DetectionSource::Jellyfin);
+        for (name, stereo) in [
+            ("Movie.Full-OU.HSBS.mkv", FullOverUnder),
+            ("Movie.HSBS.Full-OU.mkv", HalfSideBySide),
+            ("Movie.SBS.Full-OU.mkv", FullOverUnder),
+            ("Movie.3D.SBS.FullTAB.mkv", FullOverUnder),
+            ("Movie.MVC.Full-SBS.mkv", Mvc),
+        ] {
+            assert_eq!(
+                detect_format(None, Some(name), ContainerHints::default()).stereo,
+                stereo,
+                "{name}"
+            );
+        }
+        let result = detect_format(
+            None,
+            Some("Dive.180.Full-SBS.mp4"),
+            ContainerHints::default(),
+        );
+        assert_eq!(
+            (result.stereo, result.projection),
+            (FullSideBySide, Equirectangular180)
+        );
     }
 }
