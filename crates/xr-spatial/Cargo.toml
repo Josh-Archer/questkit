@@ -24,7 +24,7 @@ serde = { version = "1.0", features = ["derive"] }
 tracing = "0.1"
 # No default features: the application (or xr-core) chooses how OpenXR is linked, for example
 # the statically linked loader on Android.
-openxr = { version = "0.22", default-features = false, optional = true }
+openxr = { version = "0.23", default-features = false, optional = true }
 
 [dev-dependencies]
 serde_json = "1.0"
