@@ -38,8 +38,11 @@ The result records the source of each decision. Unknown Jellyfin values fall
 through; Jellyfin's stereo field does not suppress projection hints.
 
 Filename tags are case-insensitive, delimited alphanumeric tokens in the basename
-without its extension. Explicit HSBS/FSBS/HOU/FOU/HTAB/FTAB tags take precedence
-over SBS/OU/TAB and underscore-prefixed LR/TB (which assume half packing). A lone
+without its extension. Explicit HSBS/FSBS/HOU/FOU/HTAB/FTAB tags, joined forms
+such as FullSBS/HalfOU/FullTAB, and a Full/Half (or F/H) token directly before a
+packing tag (`Full-SBS`, `Full.OU`, `Full TAB`, `H-SBS`, `Full_LR`) take precedence
+over SBS/OU/TAB and underscore-prefixed LR/TB (which assume half packing). `Full`
+must directly precede the packing tag, so `Full.HD.SBS` stays half packing. A lone
 3D tag reports `Unspecified3d`, requiring a later user choice. MVC and MVHEVC tags
 are also recognized. Projection tags are 180, 360, and fisheye; fisheye wins over
 angular tags. Equal-specificity conflicts use the first tag. Directory names,
