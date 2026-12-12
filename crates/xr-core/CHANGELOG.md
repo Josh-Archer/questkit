@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.10](https://github.com/Josh-Archer/questkit/compare/xr-core-v0.1.9...xr-core-v0.1.10) - 2026-12-11
+
+### Other
+
+- *(xr-core)* share billboard pixels and free uploaded overlay buffers ([#38](https://github.com/Josh-Archer/questkit/pull/38))
+
 ## [0.1.9](https://github.com/Josh-Archer/questkit/compare/xr-core-v0.1.8...xr-core-v0.1.9) - 2026-11-16
 
 ### Other
