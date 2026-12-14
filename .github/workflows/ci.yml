@@ -117,12 +117,55 @@ jobs:
         # tarball fails here and not at release time.
         run: cargo package --workspace --locked
 
+  android:
+    name: Android check
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'uecb-shared' }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install system dependencies
+        # audiopus_sys and the OpenXR loader build C with cmake.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config
+      - name: Setup Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        with:
+          # r27c is 27.2.12479018, the version crates/xr-core/android/build.sh looks for first.
+          ndk-version: r27c
+          add-to-path: false
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android
+          components: clippy
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-ndk
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: "questkit-android"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy the Android-only code for the Quest (arm64-v8a, API 30)
+        # Type-checks the cfg(target_os = "android") paths (AAudio, MediaCodec, Android surface and
+        # OpenXR setup) that the host jobs never compile. Libraries only: test targets and
+        # dev-dependencies are not meant to cross-compile. The env matches android/build.sh.
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          APP_ABI: arm64-v8a
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+          CMAKE_TOOLCHAIN_FILE_aarch64_linux_android: ${{ github.workspace }}/crates/xr-core/android/ndk-cmake-toolchain.cmake
+        run: cargo ndk -t arm64-v8a -P 30 clippy -p xr-video -p xr-core --lib --locked -- -D warnings
+
   # Keeps the existing "Build, Lint & Test" check name for branch protection;
   # passes only when every split job passed.
   test:
     name: Build, Lint & Test
     if: always()
-    needs: [fmt, clippy, tests, package]
+    needs: [fmt, clippy, tests, package, android, msrv]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
