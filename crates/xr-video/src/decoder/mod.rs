@@ -5,6 +5,10 @@ pub mod mock;
 #[cfg(target_os = "android")]
 pub mod mediacodec;
 
+// Only the Android decoder uses it; it is compiled everywhere so its tests run on the host.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod output_status;
+
 use crate::config::VideoCodec;
 use crate::error::MediaResult;
 
@@ -69,6 +73,9 @@ pub trait HardwareVideoDecoder: Send {
     ) -> MediaResult<()>;
 
     /// Dequeues a decoded output frame with a specified timeout in microseconds.
+    ///
+    /// Returns `Ok(None)` when no frame is ready yet. An `Err` means the decoder failed and
+    /// should be reinitialised.
     fn dequeue_output_buffer(&mut self, timeout_us: i64) -> MediaResult<Option<DecodedFrame>>;
 
     /// Releases a previously dequeued output buffer back to the decoder or renders it to the surface.

@@ -254,8 +254,13 @@ impl JellyfinClient {
     }
 
     /// Library views available to the signed-in user, honoring server permissions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotSignedIn`] without a session and [`Error::MissingField`] when the
+    /// session has no user id.
     pub async fn library_views(&self) -> JellyfinResult<ItemPage> {
-        let user = self.session().ok_or(Error::NotSignedIn)?.user_id;
+        let user = self.signed_in_user_id()?;
         let path = format!("/Users/{}/Views", crate::identity::encode_component(&user));
         let value = self
             .send(Method::GET, "/Users/{userId}/Views", &path, &[], None, None)
@@ -266,8 +271,13 @@ impl JellyfinClient {
     }
 
     /// Resumable videos for Continue Watching.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotSignedIn`] without a session and [`Error::MissingField`] when the
+    /// session has no user id.
     pub async fn resume_items(&self) -> JellyfinResult<ItemPage> {
-        let user = self.session().ok_or(Error::NotSignedIn)?.user_id;
+        let user = self.signed_in_user_id()?;
         let path = format!(
             "/Users/{}/Items/Resume",
             crate::identity::encode_component(&user)
@@ -294,8 +304,13 @@ impl JellyfinClient {
     }
 
     /// Set the signed-in user's favorite flag on a title.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotSignedIn`] without a session and [`Error::MissingField`] when the
+    /// session has no user id.
     pub async fn set_favorite(&self, item_id: &str, favorite: bool) -> JellyfinResult<()> {
-        let user = self.session().ok_or(Error::NotSignedIn)?.user_id;
+        let user = self.signed_in_user_id()?;
         let path = format!(
             "/Users/{}/FavoriteItems/{}",
             crate::identity::encode_component(&user),
@@ -318,11 +333,13 @@ impl JellyfinClient {
     }
 
     /// Fetch one item for the signed-in user, including resume and stream metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotSignedIn`] without a session and [`Error::MissingField`] when the
+    /// session has no user id.
     pub async fn get_item(&self, item_id: &str) -> JellyfinResult<BaseItem> {
-        let user = self.session().ok_or(Error::NotSignedIn)?.user_id;
-        if user.is_empty() {
-            return Err(Error::MissingField("User.Id"));
-        }
+        let user = self.signed_in_user_id()?;
         let path = format!(
             "/Users/{}/Items/{}",
             crate::identity::encode_component(&user),
@@ -428,8 +445,6 @@ impl JellyfinClient {
         self.post_session_report(PROGRESS_PATH, request).await
     }
 
-    /// `POST /Sessions/Playing/Stopped`.
-    ///
     /// Fetch a bounded primary poster using the authenticated Jellyfin image API.
     /// Returns `None` when the item has no primary image.
     ///
@@ -483,11 +498,22 @@ impl JellyfinClient {
         Ok(Some(bytes))
     }
 
+    /// `POST /Sessions/Playing/Stopped`.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::NotSignedIn`] when no access token is loaded.
     pub async fn report_stopped(&self, request: &PlaybackStopRequest) -> JellyfinResult<()> {
         self.post_session_report(STOPPED_PATH, request).await
+    }
+
+    /// User id of the signed-in session, for the `/Users/{userId}/...` endpoints.
+    fn signed_in_user_id(&self) -> JellyfinResult<String> {
+        let user = self.session().ok_or(Error::NotSignedIn)?.user_id;
+        if user.is_empty() {
+            return Err(Error::MissingField("User.Id"));
+        }
+        Ok(user)
     }
 
     async fn exchange_secret(&self, secret: &str) -> JellyfinResult<StoredSession> {
