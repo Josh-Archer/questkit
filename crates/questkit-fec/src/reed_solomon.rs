@@ -196,7 +196,8 @@ impl ReedSolomonFec {
 
     /// Decodes and reconstructs any missing source packets.
     /// `received_sources`: map of source_index (0..k-1) -> source payload.
-    /// `received_parities`: slice of (parity_index, raw parity packet with FecHeader).
+    /// `received_parities`: slice of (parity_index, raw parity packet with FecHeader). Duplicate
+    /// indices and packets whose header does not match the block are ignored.
     /// Returns all K source packets in sequential order if recoverable.
     /// Reconstructs missing payloads and returns the complete block in index order.
     pub fn decode(
@@ -243,38 +244,53 @@ impl ReedSolomonFec {
             });
         }
 
-        // Parse parity headers and symbols
+        // Collect `num_missing` distinct, valid parities. Duplicates (a retransmitted parity would
+        // add an identical row and make the system singular) and parities with a bad or
+        // inconsistent header are skipped, so they cannot sink a block that is still recoverable.
         let mut parsed_parities: Vec<(usize, Vec<u8>)> = Vec::with_capacity(num_missing);
+        let mut used = vec![false; m];
         let mut symbol_size = 0;
 
-        for (p_idx, raw_pkt) in received_parities.iter().take(num_missing) {
-            if *p_idx >= m {
-                return Err(FecError::CorruptHeader);
+        for (p_idx, raw_pkt) in received_parities {
+            if parsed_parities.len() == num_missing {
+                break;
+            }
+            let p_idx = *p_idx;
+            if p_idx >= m || used[p_idx] {
+                continue;
             }
             let mut slice = &raw_pkt[..];
-            let header = FecHeader::decode(&mut slice)?;
+            let Ok(header) = FecHeader::decode(&mut slice) else {
+                continue;
+            };
 
             if header.block_id != block_id
                 || header.source_count as usize != k
                 || header.parity_count as usize != m
-                || header.parity_index as usize != *p_idx
+                || header.parity_index as usize != p_idx
                 || header.scheme != super::FecScheme::ReedSolomon
             {
-                return Err(FecError::CorruptHeader);
+                continue;
             }
 
             let p_symbol_size = header.symbol_size as usize;
-            if p_symbol_size < 2 || slice.len() < p_symbol_size {
-                return Err(FecError::CorruptHeader);
+            if p_symbol_size < 2
+                || slice.len() < p_symbol_size
+                || (symbol_size != 0 && symbol_size != p_symbol_size)
+            {
+                continue;
             }
 
-            if symbol_size == 0 {
-                symbol_size = p_symbol_size;
-            } else if symbol_size != p_symbol_size {
-                return Err(FecError::CorruptHeader);
-            }
+            symbol_size = p_symbol_size;
+            used[p_idx] = true;
+            parsed_parities.push((p_idx, slice[..symbol_size].to_vec()));
+        }
 
-            parsed_parities.push((*p_idx, slice[..symbol_size].to_vec()));
+        if parsed_parities.len() < num_missing {
+            return Err(FecError::InsufficientPackets {
+                needed: k,
+                received: received_sources.len() + parsed_parities.len(),
+            });
         }
 
         for (&idx, packet) in &received_sources {
@@ -519,5 +535,60 @@ mod tests {
 
         let recovered = ReedSolomonFec::decode(300, k, m, received, &received_parities).unwrap();
         assert_eq!(recovered, sources);
+    }
+
+    fn two_losses() -> (Vec<Bytes>, Vec<Bytes>, HashMap<usize, Bytes>) {
+        let sources: Vec<Bytes> = (0..5)
+            .map(|i| Bytes::from(format!("payload-{i}-{}", "x".repeat(i * 3))))
+            .collect();
+        let parities = ReedSolomonFec::encode(42, &sources, 3).unwrap();
+        let received = [0, 2, 4]
+            .into_iter()
+            .map(|i| (i, sources[i].clone()))
+            .collect();
+        (sources, parities, received)
+    }
+
+    #[test]
+    fn test_duplicate_parity_is_skipped() {
+        let (sources, parities, received) = two_losses();
+        let received_parities = vec![
+            (1, parities[1].clone()),
+            (1, parities[1].clone()),
+            (2, parities[2].clone()),
+        ];
+        let recovered = ReedSolomonFec::decode(42, 5, 3, received, &received_parities).unwrap();
+        assert_eq!(recovered, sources);
+    }
+
+    #[test]
+    fn test_corrupt_parity_before_valid_ones_is_skipped() {
+        let (sources, parities, received) = two_losses();
+        // A parity from another block, a truncated one, one listed under the wrong index and an
+        // out-of-range index, all ahead of two good parities.
+        let stale = ReedSolomonFec::encode(41, &sources, 3).unwrap();
+        let received_parities = vec![
+            (0, stale[0].clone()),
+            (0, parities[0].slice(..FEC_HEADER_SIZE + 1)),
+            (2, parities[1].clone()),
+            (7, parities[0].clone()),
+            (0, parities[0].clone()),
+            (2, parities[2].clone()),
+        ];
+        let recovered = ReedSolomonFec::decode(42, 5, 3, received, &received_parities).unwrap();
+        assert_eq!(recovered, sources);
+    }
+
+    #[test]
+    fn test_too_few_distinct_valid_parities_is_insufficient() {
+        let (_, parities, received) = two_losses();
+        let received_parities = vec![(1, parities[1].clone()), (1, parities[1].clone())];
+        assert!(matches!(
+            ReedSolomonFec::decode(42, 5, 3, received, &received_parities),
+            Err(FecError::InsufficientPackets {
+                needed: 5,
+                received: 4
+            })
+        ));
     }
 }

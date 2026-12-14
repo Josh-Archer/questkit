@@ -5,6 +5,10 @@ use std::ffi::CString;
 use std::time::Instant;
 
 use crate::config::VideoCodec;
+use crate::decoder::output_status::{
+    classify_output_index, OutputStatus, INFO_OUTPUT_BUFFERS_CHANGED, INFO_OUTPUT_FORMAT_CHANGED,
+    INFO_TRY_AGAIN_LATER,
+};
 use crate::decoder::{DecodedFrame, DecoderStats, HardwareVideoDecoder};
 use crate::error::{MediaError, MediaResult};
 
@@ -19,6 +23,15 @@ pub struct AndroidMediaCodecDecoder {
     enqueue_timestamps: VecDeque<(u64, Instant)>,
     surface_window_ptr: *mut ndk_sys::ANativeWindow,
 }
+
+// The host-tested classifier hard-codes the NDK's INFO codes; keep them in step.
+const _: () = {
+    assert!(INFO_TRY_AGAIN_LATER == ndk_sys::AMEDIACODEC_INFO_TRY_AGAIN_LATER as isize);
+    assert!(INFO_OUTPUT_FORMAT_CHANGED == ndk_sys::AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED as isize);
+    assert!(
+        INFO_OUTPUT_BUFFERS_CHANGED == ndk_sys::AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED as isize
+    );
+};
 
 // AMediaCodec functions in Android NDK can be safely called across threads.
 unsafe impl Send for AndroidMediaCodecDecoder {}
@@ -35,6 +48,31 @@ impl AndroidMediaCodecDecoder {
             last_pts_us: 0,
             enqueue_timestamps: VecDeque::with_capacity(32),
             surface_window_ptr: std::ptr::null_mut(),
+        }
+    }
+
+    /// Re-reads the output width and height after `AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED`.
+    fn read_output_format(&mut self) {
+        unsafe {
+            let format = ndk_sys::AMediaCodec_getOutputFormat(self.codec_ptr);
+            if !format.is_null() {
+                let mut w: i32 = 0;
+                let mut h: i32 = 0;
+                let c_w = CString::new("width").unwrap();
+                let c_h = CString::new("height").unwrap();
+                if ndk_sys::AMediaFormat_getInt32(format, c_w.as_ptr(), &mut w) {
+                    self.width = w as u32;
+                }
+                if ndk_sys::AMediaFormat_getInt32(format, c_h.as_ptr(), &mut h) {
+                    self.height = h as u32;
+                }
+                ndk_sys::AMediaFormat_delete(format);
+                tracing::info!(
+                    width = self.width,
+                    height = self.height,
+                    "AMediaCodec format changed"
+                );
+            }
         }
     }
 
@@ -255,69 +293,53 @@ impl HardwareVideoDecoder for AndroidMediaCodecDecoder {
             )
         };
 
-        if output_idx >= 0 {
-            let idx = output_idx as usize;
-            let pts_us = buffer_info.presentationTimeUs as u64;
-            let is_keyframe = (buffer_info.flags & 1) != 0;
-
-            // Compute pipelined decode latency by matching pts_us
-            let latency = if let Some(pos) = self
-                .enqueue_timestamps
-                .iter()
-                .position(|(pts, _)| *pts == pts_us)
-            {
-                let (_, enqueue_time) = self.enqueue_timestamps.remove(pos).unwrap();
-                enqueue_time.elapsed().as_micros() as u64
-            } else if let Some((_, enqueue_time)) = self.enqueue_timestamps.pop_front() {
-                enqueue_time.elapsed().as_micros() as u64
-            } else {
-                1500
-            };
-            self.stats.last_latency_us = latency;
-            if self.stats.frames_decoded == 0 {
-                self.stats.avg_latency_us = latency;
-            } else {
-                self.stats.avg_latency_us = (self.stats.avg_latency_us * 7 + latency) / 8;
+        let idx = match classify_output_index(output_idx) {
+            OutputStatus::Buffer(idx) => idx,
+            OutputStatus::NoFrameYet => return Ok(None),
+            OutputStatus::FormatChanged => {
+                self.read_output_format();
+                return Ok(None);
             }
-
-            self.stats.frames_decoded += 1;
-
-            Ok(Some(DecodedFrame {
-                buffer_index: idx,
-                pts_us,
-                width: self.width,
-                height: self.height,
-                is_keyframe,
-                pixel_data: None, // Zero-copy: rendered straight to surface
-            }))
-        } else if output_idx == ndk_sys::AMEDIACODEC_INFO_TRY_AGAIN_LATER as isize {
-            Ok(None)
-        } else if output_idx == ndk_sys::AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED as isize {
-            unsafe {
-                let format = ndk_sys::AMediaCodec_getOutputFormat(self.codec_ptr);
-                if !format.is_null() {
-                    let mut w: i32 = 0;
-                    let mut h: i32 = 0;
-                    let c_w = CString::new("width").unwrap();
-                    let c_h = CString::new("height").unwrap();
-                    if ndk_sys::AMediaFormat_getInt32(format, c_w.as_ptr(), &mut w) {
-                        self.width = w as u32;
-                    }
-                    if ndk_sys::AMediaFormat_getInt32(format, c_h.as_ptr(), &mut h) {
-                        self.height = h as u32;
-                    }
-                    ndk_sys::AMediaFormat_delete(format);
-                    tracing::info!(
-                        width = self.width,
-                        height = self.height,
-                        "AMediaCodec format changed"
-                    );
-                }
+            OutputStatus::Error(code) => {
+                return Err(MediaError::Decoder(format!(
+                    "AMediaCodec_dequeueOutputBuffer failed: {code}"
+                )));
             }
-            Ok(None)
+        };
+
+        let pts_us = buffer_info.presentationTimeUs as u64;
+        let is_keyframe = (buffer_info.flags & 1) != 0;
+
+        // Compute pipelined decode latency by matching pts_us
+        let latency = if let Some(pos) = self
+            .enqueue_timestamps
+            .iter()
+            .position(|(pts, _)| *pts == pts_us)
+        {
+            let (_, enqueue_time) = self.enqueue_timestamps.remove(pos).unwrap();
+            enqueue_time.elapsed().as_micros() as u64
+        } else if let Some((_, enqueue_time)) = self.enqueue_timestamps.pop_front() {
+            enqueue_time.elapsed().as_micros() as u64
         } else {
-            Ok(None)
+            1500
+        };
+        self.stats.last_latency_us = latency;
+        if self.stats.frames_decoded == 0 {
+            self.stats.avg_latency_us = latency;
+        } else {
+            self.stats.avg_latency_us = (self.stats.avg_latency_us * 7 + latency) / 8;
         }
+
+        self.stats.frames_decoded += 1;
+
+        Ok(Some(DecodedFrame {
+            buffer_index: idx,
+            pts_us,
+            width: self.width,
+            height: self.height,
+            is_keyframe,
+            pixel_data: None, // Zero-copy: rendered straight to surface
+        }))
     }
 
     fn release_output_buffer(&mut self, buffer_index: usize, render: bool) -> MediaResult<()> {

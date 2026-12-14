@@ -19,11 +19,6 @@ pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
 }
 
-pub(crate) fn http_client() -> reqwest::Client {
-    install_crypto_provider();
-    reqwest::Client::new()
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
