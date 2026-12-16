@@ -15,6 +15,21 @@ Each crate has its own version, changelog and tag. Releases are automated with
    version is not yet on crates.io, **in dependency order**, then creates the tag
    `<crate>-v<version>` and a GitHub release for each.
 
+### If the Release run never starts
+
+If the push to `main` was made by an account GitHub won't let trigger workflows, the Release run
+ends in `startup_failure` before any job runs, and the run page shows "Actor is not allowed to
+trigger Actions workflows". That happened to the xr-core 0.1.10 release commit, which the
+`archer-grok-bots` account merged (#55). Nothing is published or tagged. Re-run it as an allowed
+account:
+
+```sh
+gh workflow run release-plz.yml --ref main                  # publish, tag and release what is pending
+gh workflow run release-plz.yml --ref main -f dry_run=true  # only report what would be published
+```
+
+A manual run on any other ref must be a dry run. It never publishes or opens the release PR.
+
 Before 1.0, a breaking change bumps the minor version and other changes bump the patch version.
 
 ## Adding a crate
