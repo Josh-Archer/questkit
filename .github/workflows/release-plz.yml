@@ -5,10 +5,22 @@ name: Release
 #    updates the dependents that need it, and writes the per-crate changelogs.
 #  - `release` publishes every crate whose version is not on crates.io yet, in dependency
 #    order, then tags and creates a GitHub release for each.
+#
+# GitHub refuses to start this workflow for some push actors ("Actor is not allowed to trigger
+# Actions workflows", run conclusion `startup_failure`; see #55). When that happens no job runs
+# and nothing is published. An allowed account (the repo owner) can then run it by hand from the
+# Actions tab or with `gh workflow run release-plz.yml --ref main`. `dry_run` runs `release-plz
+# release --dry-run` only, which publishes, tags and pushes nothing, so it is safe on any ref.
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only report what would be published (release-plz release --dry-run)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,6 +28,8 @@ permissions:
 jobs:
   release:
     name: Publish unreleased crates
+    # Publish only from main. A manual run on another ref is allowed as a dry run.
+    if: github.ref == 'refs/heads/main' || inputs.dry_run
     runs-on: uecb-shared
     timeout-minutes: 45
     environment: crates-io
@@ -58,12 +72,15 @@ jobs:
         uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release
+          # The action adds --dry-run when this is non-empty.
+          dry_run: ${{ inputs.dry_run && 'true' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   release-pr:
     name: Open or update the release PR
+    if: github.ref == 'refs/heads/main' && !inputs.dry_run
     runs-on: uecb-shared
     timeout-minutes: 30
     permissions:
