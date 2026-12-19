@@ -1,11 +1,23 @@
 //! Keycloak OpenID Connect (OIDC) authentication stub and interface.
 
-use crate::error::{Error, JellyfinResult as Result};
+use std::fmt;
+use std::time::Duration;
+
+use crate::error::{truncate_body, Error, JellyfinResult as Result};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+/// Printed in place of secrets by the `Debug` impls in this module.
+const REDACTED: &str = "<redacted>";
+
+fn redact(value: &Option<String>) -> Option<&'static str> {
+    value.as_ref().map(|_| REDACTED)
+}
+
 /// Configuration for Keycloak or standard OpenID Connect provider.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` output redacts `client_secret`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OidcConfig {
     /// Base issuer URL (e.g. `https://auth.archerfamily.io/realms/archer`).
     pub issuer_url: Url,
@@ -17,6 +29,18 @@ pub struct OidcConfig {
     pub redirect_uri: Url,
     /// Scopes requested (defaults to `openid`, `profile`, `email`).
     pub scopes: Vec<String>,
+}
+
+impl fmt::Debug for OidcConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OidcConfig")
+            .field("issuer_url", &self.issuer_url.as_str())
+            .field("client_id", &self.client_id)
+            .field("client_secret", &redact(&self.client_secret))
+            .field("redirect_uri", &self.redirect_uri.as_str())
+            .field("scopes", &self.scopes)
+            .finish()
+    }
 }
 
 impl OidcConfig {
@@ -49,7 +73,9 @@ impl OidcConfig {
 }
 
 /// Token response returned by the OIDC token endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Debug` output redacts `access_token`, `id_token` and `refresh_token`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OidcTokenResponse {
     /// Bearer access token.
     pub access_token: String,
@@ -62,6 +88,18 @@ pub struct OidcTokenResponse {
     pub refresh_token: Option<String>,
     /// Lifetime in seconds.
     pub expires_in: Option<u64>,
+}
+
+impl fmt::Debug for OidcTokenResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OidcTokenResponse")
+            .field("access_token", &REDACTED)
+            .field("token_type", &self.token_type)
+            .field("id_token", &redact(&self.id_token))
+            .field("refresh_token", &redact(&self.refresh_token))
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
 }
 
 fn default_token_type() -> String {
@@ -102,11 +140,31 @@ pub struct KeycloakOidcClient {
 
 impl KeycloakOidcClient {
     /// Creates a new Keycloak client from configuration.
+    ///
+    /// Requests time out after 20 s (10 s to connect) and redirects are not followed, so a
+    /// redirecting token endpoint cannot receive the code, verifier or client secret.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the HTTP client cannot be built (the TLS backend fails to initialise), as
+    /// `reqwest::Client::new` does. Use [`KeycloakOidcClient::try_new`] to get an error instead.
     pub fn new(config: OidcConfig) -> Self {
-        Self {
-            config,
-            http: crate::tls::http_client(),
-        }
+        Self::try_new(config).expect("failed to build the OIDC HTTP client")
+    }
+
+    /// Like [`KeycloakOidcClient::new`], but returns an error when the HTTP client cannot be built.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Transport`] if the TLS backend fails to initialise.
+    pub fn try_new(config: OidcConfig) -> Result<Self> {
+        let http = crate::tls::http_client_builder()
+            .timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|err| Error::Transport(err.to_string()))?;
+        Ok(Self { config, http })
     }
 
     /// Returns a reference to the OIDC configuration.
@@ -146,7 +204,7 @@ impl KeycloakOidcClient {
         let res = req.send().await.map_err(oidc_err)?;
         if !res.status().is_success() {
             let status = res.status().as_u16();
-            let body = res.text().await.unwrap_or_default();
+            let body = truncate_body(&res.text().await.unwrap_or_default());
             return Err(Error::Oidc(format!(
                 "OIDC token exchange failed: HTTP {status}: {body}"
             )));
@@ -173,7 +231,7 @@ impl KeycloakOidcClient {
         let res = req.send().await.map_err(oidc_err)?;
         if !res.status().is_success() {
             let status = res.status().as_u16();
-            let body = res.text().await.unwrap_or_default();
+            let body = truncate_body(&res.text().await.unwrap_or_default());
             return Err(Error::Oidc(format!(
                 "OIDC token refresh failed: HTTP {status}: {body}"
             )));
@@ -196,7 +254,7 @@ impl KeycloakOidcClient {
 
         if !res.status().is_success() {
             let status = res.status().as_u16();
-            let body = res.text().await.unwrap_or_default();
+            let body = truncate_body(&res.text().await.unwrap_or_default());
             return Err(Error::Oidc(format!(
                 "OIDC userinfo failed: HTTP {status}: {body}"
             )));

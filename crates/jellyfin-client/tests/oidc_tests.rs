@@ -1,4 +1,6 @@
-use jellyfin_client::{KeycloakOidcClient, MockOidcProvider, OidcConfig, OidcProvider};
+use jellyfin_client::{
+    Error, KeycloakOidcClient, MockOidcProvider, OidcConfig, OidcProvider, OidcTokenResponse,
+};
 use url::Url;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -97,4 +99,114 @@ fn test_mock_oidc_provider() {
     let mock = MockOidcProvider::default();
     let auth_url = mock.authorization_url("state-test", None).unwrap();
     assert!(auth_url.as_str().contains("state=state-test"));
+}
+
+fn client_for(server: &MockServer) -> KeycloakOidcClient {
+    let config = OidcConfig::new(
+        Url::parse(&server.uri()).unwrap(),
+        "quest-jellyfin-3d",
+        Url::parse("quest-jellyfin-3d://oauth/callback").unwrap(),
+    )
+    .with_client_secret("client-secret-value");
+    KeycloakOidcClient::try_new(config).unwrap()
+}
+
+#[tokio::test]
+async fn token_endpoint_redirect_is_not_followed() {
+    let server = MockServer::start().await;
+    let elsewhere = format!("{}/elsewhere", server.uri());
+    // 307 would resend the form body (code, verifier) and basic auth to the new location.
+    Mock::given(method("POST"))
+        .and(path("/protocol/openid-connect/token"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", elsewhere.as_str()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/elsewhere"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let err = client_for(&server)
+        .exchange_code("auth-code-test", Some("pkce-verifier-abc"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, Error::Oidc(message) if message.contains("HTTP 307")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn provider_error_bodies_are_truncated() {
+    let server = MockServer::start().await;
+    let huge = "x".repeat(10_000);
+    Mock::given(method("POST"))
+        .and(path("/protocol/openid-connect/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_string(huge.as_str()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/protocol/openid-connect/userinfo"))
+        .respond_with(ResponseTemplate::new(401).set_body_string(huge.as_str()))
+        .mount(&server)
+        .await;
+
+    let client = client_for(&server);
+    let errors = [
+        client.exchange_code("code", None).await.unwrap_err(),
+        client.refresh_access_token("refresh").await.unwrap_err(),
+        client.fetch_user_info("access").await.unwrap_err(),
+    ];
+    for err in errors {
+        let message = err.to_string();
+        assert!(
+            message.len() < 1_000,
+            "untruncated: {} bytes",
+            message.len()
+        );
+        assert!(message.ends_with("..."), "{message}");
+    }
+}
+
+#[test]
+fn debug_output_redacts_secrets_and_tokens() {
+    let config = OidcConfig::new(
+        Url::parse("https://auth.example.com/realms/test").unwrap(),
+        "quest-jellyfin-3d",
+        Url::parse("quest-jellyfin-3d://oauth/callback").unwrap(),
+    )
+    .with_client_secret("client-secret-value");
+    let tokens = OidcTokenResponse {
+        access_token: "access-token-value".into(),
+        token_type: "Bearer".into(),
+        id_token: Some("id-token-value".into()),
+        refresh_token: Some("refresh-token-value".into()),
+        expires_in: Some(3600),
+    };
+    let client = KeycloakOidcClient::new(config.clone());
+
+    for debug in [
+        format!("{config:?}"),
+        format!("{tokens:?}"),
+        format!("{client:?}"),
+    ] {
+        for secret in [
+            "client-secret-value",
+            "access-token-value",
+            "id-token-value",
+            "refresh-token-value",
+        ] {
+            assert!(!debug.contains(secret), "{secret} leaked in {debug}");
+        }
+    }
+    assert!(format!("{config:?}").contains("quest-jellyfin-3d"));
+    assert!(format!("{tokens:?}").contains("<redacted>"));
+
+    let without_refresh = OidcTokenResponse {
+        refresh_token: None,
+        ..tokens
+    };
+    assert!(format!("{without_refresh:?}").contains("refresh_token: None"));
 }
