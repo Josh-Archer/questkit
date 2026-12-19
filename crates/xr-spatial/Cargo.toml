@@ -3,8 +3,8 @@ name = "xr-spatial"
 version = "0.1.2"
 edition.workspace = true
 # Below the workspace MSRV: this crate does not use parking_lot 0.13 (the 1.95 requirement).
-# CI checks it on this exact toolchain.
-rust-version = "1.88"
+# CI checks it on this exact toolchain. 1.89 is required by openxr 0.23, which uses inferred const-generic arguments (stable since 1.89).
+rust-version = "1.89"
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -24,7 +24,7 @@ serde = { version = "1.0", features = ["derive"] }
 tracing = "0.1"
 # No default features: the application (or xr-core) chooses how OpenXR is linked, for example
 # the statically linked loader on Android.
-openxr = { version = "0.22", default-features = false, optional = true }
+openxr = { version = "0.23", default-features = false, optional = true }
 
 [dev-dependencies]
 serde_json = "1.0"
