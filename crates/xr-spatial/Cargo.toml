@@ -1,6 +1,6 @@
 [package]
 name = "xr-spatial"
-version = "0.1.2"
+version = "0.1.3"
 edition.workspace = true
 # Below the workspace MSRV: this crate does not use parking_lot 0.13 (the 1.95 requirement).
 # CI checks it on this exact toolchain. 1.89 is required by openxr 0.23, which uses inferred const-generic arguments (stable since 1.89).

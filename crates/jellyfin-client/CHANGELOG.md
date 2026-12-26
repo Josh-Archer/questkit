@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/Josh-Archer/questkit/compare/jellyfin-client-v0.2.0...jellyfin-client-v0.2.1) - 2026-12-20
+
+### Fixed
+
+- surface MediaCodec errors, harden the OIDC client and tolerate bad FEC parities ([#53](https://github.com/Josh-Archer/questkit/pull/53))
+
 ## [0.2.0](https://github.com/Josh-Archer/questkit/compare/jellyfin-client-v0.1.2...jellyfin-client-v0.2.0) - 2026-12-03
 
 ### Added
