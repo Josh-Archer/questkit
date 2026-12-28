@@ -62,19 +62,18 @@ pub fn create_surface_swapchain(
         ));
     }
     let ctx = ndk_context::android_context();
-    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm() as *mut jni::sys::JavaVM) }
-        .map_err(|e| MediaError::OpenXr(format!("JNI JavaVM error: {e:?}")))?;
-    let (_guard, env_raw) = match vm.get_env() {
-        Ok(env) => (None, env.get_raw()),
-        Err(_) => {
-            let guard = vm
-                .attach_current_thread()
-                .map_err(|e| MediaError::OpenXr(format!("JNI attach thread failed: {e:?}")))?;
-            let raw = guard.get_raw();
-            (Some(guard), raw)
-        }
-    };
-    let win = unsafe { ndk_sys::ANativeWindow_fromSurface(env_raw as _, surface as _) };
+    let vm_ptr = ctx.vm() as *mut jni::sys::JavaVM;
+    if vm_ptr.is_null() {
+        return Err(MediaError::OpenXr(
+            "AndroidContext returned a null JavaVM pointer".into(),
+        ));
+    }
+    let vm = unsafe { jni::JavaVM::from_raw(vm_ptr) };
+    let win = vm
+        .attach_current_thread(|env| -> jni::errors::Result<_> {
+            Ok(unsafe { ndk_sys::ANativeWindow_fromSurface(env.get_raw() as _, surface as _) })
+        })
+        .map_err(|e| MediaError::OpenXr(format!("JNI attach thread failed: {e:?}")))?;
     let native_window = std::ptr::NonNull::new(win)
         .map(|ptr| unsafe { ndk::native_window::NativeWindow::from_ptr(ptr) })
         .ok_or_else(|| MediaError::OpenXr("ANativeWindow_fromSurface returned NULL".into()))?;
