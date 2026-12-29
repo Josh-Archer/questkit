@@ -61,3 +61,27 @@ fn rejects_untrusted_urls_before_authorization_is_attached() {
     }
     assert!(resolve_playback("https://example.org/jellyfin", "item", &info(json!([]))).is_err());
 }
+
+#[test]
+fn removes_modern_and_legacy_tokens_from_server_stream_urls() {
+    for key in ["ApiKey", "apikey", "APIKEY", "api_key", "%41piKey"] {
+        for source in [
+            json!({"Id":"s", "SupportsDirectStream":true,
+                "DirectStreamUrl":format!("/Videos/item/stream?{key}=secret&DeviceId=d")}),
+            json!({"Id":"s", "SupportsTranscoding":true,
+                "TranscodingUrl":format!("/jellyfin/Videos/item/master.m3u8?DeviceId=d&{key}=secret")}),
+        ] {
+            let res = resolve_playback(
+                "https://example.org/jellyfin",
+                "item",
+                &info(json!([source])),
+            )
+            .unwrap();
+            assert_eq!(res.url.query(), Some("DeviceId=d"), "{key}");
+        }
+    }
+    let only_token = info(json!([{"Id":"s", "SupportsTranscoding":true,
+        "TranscodingUrl":"/Videos/item/master.m3u8?ApiKey=secret"}]));
+    let res = resolve_playback("https://example.org", "item", &only_token).unwrap();
+    assert_eq!(res.url.query(), None);
+}
