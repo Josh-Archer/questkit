@@ -194,7 +194,10 @@ fn resolve_server_url(base_url: &str, raw: &str) -> crate::JellyfinResult<Url> {
     let mut url = url;
     let params: Vec<(String, String)> = url
         .query_pairs()
-        .filter(|(k, _)| !k.eq_ignore_ascii_case("api_key"))
+        .filter(|(k, _)| {
+            // Current Jellyfin servers use ApiKey; older ones return api_key.
+            !k.eq_ignore_ascii_case("ApiKey") && !k.eq_ignore_ascii_case("api_key")
+        })
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
     url.set_query(None);
@@ -204,7 +207,7 @@ fn resolve_server_url(base_url: &str, raw: &str) -> crate::JellyfinResult<Url> {
     Ok(url)
 }
 
-/// Direct play stream URL: `{base_url}/Videos/{id}/stream?static=true[&api_key=..]`.
+/// Direct play stream URL: `{base_url}/Videos/{id}/stream?static=true[&ApiKey=..]`.
 ///
 /// `base_url` is the client's normalized base URL (no trailing slash, subpath kept).
 ///
@@ -224,7 +227,7 @@ pub fn build_direct_play_url(
         let mut query = url.query_pairs_mut();
         query.append_pair("static", "true");
         if let Some(tok) = token {
-            query.append_pair("api_key", tok);
+            query.append_pair("ApiKey", tok);
         }
     }
     Ok(url)
@@ -254,7 +257,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             url.as_str(),
-            "https://jellyfin.archerfamily.io/Videos/item-12345/stream?static=true&api_key=tok-abc"
+            "https://jellyfin.archerfamily.io/Videos/item-12345/stream?static=true&ApiKey=tok-abc"
         );
     }
 

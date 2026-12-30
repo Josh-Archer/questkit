@@ -52,7 +52,7 @@ async fn playback_info_and_direct_play_url() {
     let url = client.direct_play_url("item-123").unwrap();
     assert!(url
         .as_str()
-        .ends_with("/Videos/item-123/stream?static=true&api_key=token-abc"));
+        .ends_with("/Videos/item-123/stream?static=true&ApiKey=token-abc"));
 }
 
 #[tokio::test]
@@ -133,4 +133,48 @@ async fn playback_calls_need_a_session_and_surface_api_errors() {
         .await
         .unwrap_err();
     assert_eq!(err.status(), Some(404));
+}
+
+#[tokio::test]
+async fn direct_play_streams_from_server_without_legacy_authorization() {
+    use wiremock::matchers::query_param;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/Videos/item-123/stream"))
+        .and(query_param("ApiKey", "token-abc"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("video-bytes"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/Videos/item-123/stream"))
+        .respond_with(ResponseTemplate::new(401))
+        .with_priority(10)
+        .mount(&server)
+        .await;
+
+    let client = signed_in(&server.uri());
+    let url = client.direct_play_url("item-123").unwrap();
+    let response = tokio::task::spawn_blocking(move || fetch(url.as_str()))
+        .await
+        .unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.ends_with("video-bytes"), "{response}");
+}
+
+// Send the exact generated URL over a plain socket, as an external player would.
+fn fetch(url: &str) -> String {
+    use std::io::{Read, Write};
+    let rest = url.strip_prefix("http://").unwrap();
+    let split = rest.find('/').unwrap();
+    let (host, target) = rest.split_at(split);
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    write!(
+        stream,
+        "GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
 }

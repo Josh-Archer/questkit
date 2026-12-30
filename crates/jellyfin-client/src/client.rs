@@ -417,7 +417,7 @@ impl JellyfinClient {
         parse(value).map_err(|err| Error::Decode(err.to_string()))
     }
 
-    /// Direct play URL (`/Videos/{id}/stream?static=true&api_key=..`) for the
+    /// Direct play URL (`/Videos/{id}/stream?static=true&ApiKey=..`) for the
     /// hardware decoder.
     ///
     /// # Errors
