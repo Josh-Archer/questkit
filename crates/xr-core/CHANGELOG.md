@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.11](https://github.com/Josh-Archer/questkit/compare/xr-core-v0.1.10...xr-core-v0.1.11) - 2026-12-31
+
+### Other
+
+- updated the following local packages: xr-video
+
 ## [0.1.10](https://github.com/Josh-Archer/questkit/compare/xr-core-v0.1.9...xr-core-v0.1.10) - 2026-12-11
 
 ### Other
