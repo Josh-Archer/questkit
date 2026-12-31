@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6](https://github.com/Josh-Archer/questkit/compare/xr-video-v0.1.5...xr-video-v0.1.6) - 2026-12-31
+
+### Other
+
+- *(deps)* bump jni from 0.21.1 to 0.22.5 ([#59](https://github.com/Josh-Archer/questkit/pull/59))
+
 ## [0.1.5](https://github.com/Josh-Archer/questkit/compare/xr-video-v0.1.4...xr-video-v0.1.5) - 2026-12-20
 
 ### Fixed
